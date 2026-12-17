@@ -147,15 +147,27 @@ client = get_gemini_client()
 MODEL = config.LLM_MODEL
 
 
-def gemini_generate(prompt: str, max_retries: int = 3) -> str:
-    """Call Gemini with automatic retry on transient errors (503, 429, etc.)."""
-    raw_models = [MODEL, getattr(config, "FALLBACK_MODEL", "gemini-3.5-flash-lite"), "gemini-flash-lite-latest", "gemini-flash-latest"]
-    models_to_try = []
+def _get_models_to_try() -> list[str]:
+    """Return ordered, deduplicated Gemini models supported on the v1 API."""
+    raw_models = [
+        MODEL,
+        getattr(config, "FALLBACK_MODEL", "gemini-3.1-flash-lite"),
+        "gemini-2.5-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+    ]
+    models: list[str] = []
     for m in raw_models:
-        if m and m not in models_to_try:
-            models_to_try.append(m)
+        if m and m not in models:
+            models.append(m)
+    return models
+
+
+def gemini_generate(prompt: str, max_retries: int = 2) -> str:
+    """Call Gemini with automatic retry on transient errors (503, 429, etc.)."""
     last_err = None
-    for model_name in models_to_try:
+    for model_name in _get_models_to_try():
         for attempt in range(1, max_retries + 1):
             try:
                 response = client.models.generate_content(
@@ -169,25 +181,21 @@ def gemini_generate(prompt: str, max_retries: int = 3) -> str:
                 is_retryable = any(code in error_str for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
                 if is_retryable and attempt < max_retries:
                     delay_match = re.search(r'retry in ([\d\.]+)s', error_str, re.IGNORECASE)
-                    wait = min(float(delay_match.group(1)) + 1.0, 60.0) if delay_match else (2 ** attempt)
+                    wait = min(float(delay_match.group(1)) + 1.0, 5.0) if delay_match else (2 ** attempt)
                     print(f"  ⏳ Gemini API rate-limited/busy on {model_name} (attempt {attempt}/{max_retries}), retrying in {wait:.1f}s...")
                     time.sleep(wait)
                 else:
+                    print(f"  ⚠️ Gemini model {model_name} failed, failing over: {error_str[:160]}")
                     break
     if last_err:
         raise last_err
     raise RuntimeError("gemini_generate failed with unknown error")
 
 
-def gemini_generate_stream(prompt: str, max_retries: int = 3):
+def gemini_generate_stream(prompt: str, max_retries: int = 2):
     """Yield real-time token chunks from Gemini using generate_content_stream with automatic fallback."""
-    raw_models = [MODEL, getattr(config, "FALLBACK_MODEL", "gemini-3.5-flash-lite"), "gemini-flash-lite-latest", "gemini-flash-latest"]
-    models_to_try = []
-    for m in raw_models:
-        if m and m not in models_to_try:
-            models_to_try.append(m)
     last_err = None
-    for model_name in models_to_try:
+    for model_name in _get_models_to_try():
         for attempt in range(1, max_retries + 1):
             try:
                 response = client.models.generate_content_stream(
@@ -204,10 +212,11 @@ def gemini_generate_stream(prompt: str, max_retries: int = 3):
                 is_retryable = any(code in error_str for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
                 if is_retryable and attempt < max_retries:
                     delay_match = re.search(r'retry in ([\d\.]+)s', error_str, re.IGNORECASE)
-                    wait = min(float(delay_match.group(1)) + 1.0, 60.0) if delay_match else (2 ** attempt)
+                    wait = min(float(delay_match.group(1)) + 1.0, 5.0) if delay_match else (2 ** attempt)
                     print(f"  ⏳ Gemini streaming busy on {model_name} (attempt {attempt}/{max_retries}), retrying in {wait:.1f}s...")
                     time.sleep(wait)
                 else:
+                    print(f"  ⚠️ Gemini streaming failed on {model_name}, failing over: {error_str[:160]}")
                     break
     if last_err:
         raise last_err
@@ -434,13 +443,8 @@ def action_node(state: AgentState) -> dict:
 
     # Call Gemini with native function declarations and rate-limit retry wrapper
     response = None
-    raw_models = [MODEL, getattr(config, "FALLBACK_MODEL", "gemini-3.5-flash-lite"), "gemini-flash-lite-latest", "gemini-flash-latest"]
-    models_to_try = []
-    for m in raw_models:
-        if m and m not in models_to_try:
-            models_to_try.append(m)
-    for model_name in models_to_try:
-        for attempt in range(1, 4):
+    for model_name in _get_models_to_try():
+        for attempt in range(1, 3):
             try:
                 response = client.models.generate_content(
                     model=model_name,
@@ -455,12 +459,13 @@ def action_node(state: AgentState) -> dict:
             except Exception as e:
                 error_str = str(e)
                 is_retryable = any(code in error_str for code in ["503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"])
-                if is_retryable and attempt < 3:
+                if is_retryable and attempt < 2:
                     delay_match = re.search(r'retry in ([\d\.]+)s', error_str, re.IGNORECASE)
-                    wait = min(float(delay_match.group(1)) + 1.0, 60.0) if delay_match else (2 ** attempt)
-                    print(f"  ⏳ Gemini API busy during tool selection on {model_name} (attempt {attempt}/3), retrying in {wait:.1f}s...")
+                    wait = min(float(delay_match.group(1)) + 1.0, 5.0) if delay_match else (2 ** attempt)
+                    print(f"  ⏳ Gemini API busy during tool selection on {model_name} (attempt {attempt}/2), retrying in {wait:.1f}s...")
                     time.sleep(wait)
                 else:
+                    print(f"  ⚠️ Gemini tool selection failed on {model_name}, failing over: {error_str[:160]}")
                     break
         if response is not None:
             break

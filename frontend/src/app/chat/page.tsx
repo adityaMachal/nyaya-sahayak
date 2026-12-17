@@ -301,6 +301,7 @@ function ChatWorkspace() {
 
     const startTime = Date.now();
     let assistantMessageBuffer = "";
+    let streamConnected = false;
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/ask/stream`, {
@@ -316,6 +317,7 @@ function ChatWorkspace() {
         throw new Error("API streaming endpoint unavailable");
       }
 
+      streamConnected = true;
       setEngineOnline(true);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -331,141 +333,149 @@ function ChatWorkspace() {
 
         for (const evt of events) {
           if (!evt.startsWith("data: ")) continue;
+          let data;
           try {
-            const data = JSON.parse(evt.slice(6));
-
-            if (data.type === "session") {
-              setActiveSessionId(data.session_id);
-            } else if (data.type === "trace") {
-              const elapsed = (Date.now() - startTime) / 1000;
-              if (data.node === "supervisor") {
-                setTrace((prev) => ({
-                  ...prev,
-                  currentStep: 2,
-                  route: data.route || "action",
-                  latency: Number(elapsed.toFixed(2)),
-                  statusText: `Supervisor routed to [${(data.route || "action").toUpperCase()}]`,
-                }));
-              } else if (data.node === "action") {
-                setTrace((prev) => ({
-                  ...prev,
-                  currentStep: 2,
-                  toolUsed: data.tool || "search_bns_section",
-                  latency: Number(elapsed.toFixed(2)),
-                  statusText: `FastMCP executing tool: ${data.tool || "lookup"}`,
-                }));
-              } else if (data.node === "researcher") {
-                setTrace((prev) => ({
-                  ...prev,
-                  currentStep: 2,
-                  chunksCount: data.chunks || 3,
-                  latency: Number(elapsed.toFixed(2)),
-                  statusText: `RAG retrieved ${data.chunks || 3} statutory chunks from ChromaDB`,
-                }));
-              } else if (data.node === "both") {
-                setTrace((prev) => ({
-                  ...prev,
-                  currentStep: 2,
-                  toolUsed: data.tool || "search_database",
-                  chunksCount: data.chunks || 3,
-                  latency: Number(elapsed.toFixed(2)),
-                  statusText: `Combined DAG: ${data.tool} + ${data.chunks} statutory chunks`,
-                }));
-              }
-            } else if (data.type === "answer_chunk") {
-              assistantMessageBuffer += (data.content || "");
-              setTrace((prev) => ({
-                ...prev,
-                currentStep: 3,
-                statusText: "Explainer agent streaming legal memorandum...",
-              }));
-
-              // Update the assistant message in chat in real time
-              setMessages((prev) => {
-                const existing = [...prev];
-                const last = existing[existing.length - 1];
-                if (last && last.role === "assistant") {
-                  last.content = assistantMessageBuffer;
-                  return [...existing];
-                } else {
-                  return [
-                    ...existing,
-                    {
-                      role: "assistant",
-                      content: assistantMessageBuffer,
-                      timestamp: new Date().toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      }),
-                    },
-                  ];
-                }
-              });
-            } else if (data.type === "answer") {
-              assistantMessageBuffer = data.content || assistantMessageBuffer;
-              setTrace((prev) => ({
-                ...prev,
-                currentStep: 3,
-                statusText: "Explainer agent completed synthesis.",
-              }));
-
-              // Update the assistant message in chat
-              setMessages((prev) => {
-                const existing = [...prev];
-                const last = existing[existing.length - 1];
-                if (last && last.role === "assistant") {
-                  last.content = assistantMessageBuffer;
-                  return [...existing];
-                } else {
-                  return [
-                    ...existing,
-                    {
-                      role: "assistant",
-                      content: assistantMessageBuffer,
-                      timestamp: new Date().toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      }),
-                    },
-                  ];
-                }
-              });
-            } else if (data.type === "done") {
-              const totalElapsed = (Date.now() - startTime) / 1000;
-              setTrace((prev) => ({
-                ...prev,
-                currentStep: 4,
-                isStreaming: false,
-                latency: Number(totalElapsed.toFixed(2)),
-                statusText: `Complete in ${totalElapsed.toFixed(2)}s. Memoranda saved to SQLite WAL.`,
-              }));
-              refreshSessions();
-            } else if (data.type === "error") {
-              throw new Error(data.message || "Pipeline execution failed");
-            }
+            data = JSON.parse(evt.slice(6));
           } catch {
             // Chunk boundary or parse pass-through
+            continue;
+          }
+
+          if (data.type === "session") {
+            setActiveSessionId(data.session_id);
+          } else if (data.type === "trace") {
+            const elapsed = (Date.now() - startTime) / 1000;
+            if (data.node === "supervisor") {
+              setTrace((prev) => ({
+                ...prev,
+                currentStep: 2,
+                route: data.route || "action",
+                latency: Number(elapsed.toFixed(2)),
+                statusText: `Supervisor routed to [${(data.route || "action").toUpperCase()}]`,
+              }));
+            } else if (data.node === "action") {
+              setTrace((prev) => ({
+                ...prev,
+                currentStep: 2,
+                toolUsed: data.tool || "search_bns_section",
+                latency: Number(elapsed.toFixed(2)),
+                statusText: `FastMCP executing tool: ${data.tool || "lookup"}`,
+              }));
+            } else if (data.node === "researcher") {
+              setTrace((prev) => ({
+                ...prev,
+                currentStep: 2,
+                chunksCount: data.chunks || 3,
+                latency: Number(elapsed.toFixed(2)),
+                statusText: `RAG retrieved ${data.chunks || 3} statutory chunks from ChromaDB`,
+              }));
+            } else if (data.node === "both") {
+              setTrace((prev) => ({
+                ...prev,
+                currentStep: 2,
+                toolUsed: data.tool || "search_database",
+                chunksCount: data.chunks || 3,
+                latency: Number(elapsed.toFixed(2)),
+                statusText: `Combined DAG: ${data.tool} + ${data.chunks} statutory chunks`,
+              }));
+            }
+          } else if (data.type === "answer_chunk") {
+            assistantMessageBuffer += (data.content || "");
+            setTrace((prev) => ({
+              ...prev,
+              currentStep: 3,
+              statusText: "Explainer agent streaming legal memorandum...",
+            }));
+
+            // Update the assistant message in chat in real time
+            setMessages((prev) => {
+              const existing = [...prev];
+              const last = existing[existing.length - 1];
+              if (last && last.role === "assistant") {
+                last.content = assistantMessageBuffer;
+                return [...existing];
+              } else {
+                return [
+                  ...existing,
+                  {
+                    role: "assistant",
+                    content: assistantMessageBuffer,
+                    timestamp: new Date().toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  },
+                ];
+              }
+            });
+          } else if (data.type === "answer") {
+            assistantMessageBuffer = data.content || assistantMessageBuffer;
+            setTrace((prev) => ({
+              ...prev,
+              currentStep: 3,
+              statusText: "Explainer agent completed synthesis.",
+            }));
+
+            // Update the assistant message in chat
+            setMessages((prev) => {
+              const existing = [...prev];
+              const last = existing[existing.length - 1];
+              if (last && last.role === "assistant") {
+                last.content = assistantMessageBuffer;
+                return [...existing];
+              } else {
+                return [
+                  ...existing,
+                  {
+                    role: "assistant",
+                    content: assistantMessageBuffer,
+                    timestamp: new Date().toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                  },
+                ];
+              }
+            });
+          } else if (data.type === "done") {
+            const totalElapsed = (Date.now() - startTime) / 1000;
+            setTrace((prev) => ({
+              ...prev,
+              currentStep: 4,
+              isStreaming: false,
+              latency: Number(totalElapsed.toFixed(2)),
+              statusText: `Complete in ${totalElapsed.toFixed(2)}s. Memoranda saved to SQLite WAL.`,
+            }));
+            refreshSessions();
+          } else if (data.type === "error") {
+            throw new Error(data.message || "Pipeline execution failed");
           }
         }
       }
     } catch (err: unknown) {
-      // Backend offline notice
-      setEngineOnline(false);
       const totalElapsed = (Date.now() - startTime) / 1000;
       const errorMsg = err instanceof Error ? err.message : String(err);
+      const isPipelineError = streamConnected && !errorMsg.toLowerCase().includes("fetch");
+      if (!isPipelineError) {
+        setEngineOnline(false);
+      }
       setTrace((prev) => ({
         ...prev,
         currentStep: 4,
         isStreaming: false,
         latency: Number(totalElapsed.toFixed(2)),
-        statusText: `Backend server unreachable (${errorMsg}). Ensure FastAPI is running on port 8000.`,
+        statusText: isPipelineError
+          ? `Pipeline error (${errorMsg})`
+          : `Backend server unreachable (${errorMsg}). Ensure FastAPI is running on port 8000.`,
       }));
 
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content: `⚠️ **BACKEND OFFLINE OR STREAM DISCONNECTED**\n\nCould not connect to FastAPI server at \`${API_BASE_URL}/api/ask/stream\`.\n\n**To start the live multi-agent backend engine:**\n\`\`\`bash\ncd /home/adi/Documents/projects/nyaya-sahayak\nuv run python -m uvicorn api.server:app --port 8000 --reload\n\`\`\`\n\nOnce running, re-submit your inquiry to receive real-time statutory synthesis with FastMCP tool execution.`,
+          content: isPipelineError
+            ? `⚠️ **PIPELINE EXECUTION ERROR**\n\nThe backend encountered an upstream error while generating the legal response:\n\n\`${errorMsg}\`\n\nPlease retry your query in a few seconds.`
+            : `⚠️ **BACKEND OFFLINE OR STREAM DISCONNECTED**\n\nCould not connect to FastAPI server at \`${API_BASE_URL}/api/ask/stream\`.\n\n**To start the live multi-agent backend engine:**\n\`\`\`bash\ncd /home/adi/Documents/projects/nyaya-sahayak\nuv run python -m uvicorn api.server:app --port 8000 --reload\n\`\`\`\n\nOnce running, re-submit your inquiry to receive real-time statutory synthesis with FastMCP tool execution.`,
           timestamp: new Date().toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",

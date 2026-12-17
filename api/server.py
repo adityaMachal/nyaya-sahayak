@@ -167,6 +167,7 @@ async def ask_stream(req: AskRequest):
             async for event in stream_pipeline(req.question, memory):
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception as e:
+            print(f"  ❌ Pipeline stream error: {e}")
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
 
     return StreamingResponse(
